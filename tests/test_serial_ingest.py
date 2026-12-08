@@ -163,6 +163,40 @@ def test_resolve_serial_port_uses_the_only_detected_port(monkeypatch) -> None:
     assert resolve_serial_port() == "COM11"
 
 
+def test_resolve_serial_port_prefers_single_raspberry_usb_device(monkeypatch) -> None:
+    monkeypatch.setattr("estacao_raspberry.serial_reader.sys.platform", "linux")
+    monkeypatch.setattr(
+        "estacao_raspberry.serial_reader.list_serial_ports",
+        lambda: ["/dev/ttyAMA0", "/dev/ttyACM0"],
+    )
+    monkeypatch.setattr("estacao_raspberry.serial_reader.os.path.exists", lambda path: True)
+
+    assert resolve_serial_port() == "/dev/ttyACM0"
+
+
+def test_resolve_serial_port_falls_back_to_raspberry_uart(monkeypatch) -> None:
+    monkeypatch.setattr("estacao_raspberry.serial_reader.sys.platform", "linux")
+    monkeypatch.setattr("estacao_raspberry.serial_reader.list_serial_ports", lambda: [])
+    monkeypatch.setattr(
+        "estacao_raspberry.serial_reader.os.path.exists",
+        lambda path: path == "/dev/serial0",
+    )
+
+    assert resolve_serial_port() == "/dev/serial0"
+
+
+def test_resolve_serial_port_rejects_multiple_raspberry_usb_devices(monkeypatch) -> None:
+    monkeypatch.setattr("estacao_raspberry.serial_reader.sys.platform", "linux")
+    monkeypatch.setattr(
+        "estacao_raspberry.serial_reader.list_serial_ports",
+        lambda: ["/dev/ttyACM0", "/dev/ttyUSB0"],
+    )
+    monkeypatch.setattr("estacao_raspberry.serial_reader.os.path.exists", lambda path: True)
+
+    with pytest.raises(RuntimeError, match="Mais de uma porta USB serial"):
+        resolve_serial_port()
+
+
 def test_resolve_serial_port_rejects_ambiguous_ports(monkeypatch) -> None:
     monkeypatch.setattr(
         "estacao_raspberry.serial_reader.list_serial_ports", lambda: ["COM3", "COM11"]

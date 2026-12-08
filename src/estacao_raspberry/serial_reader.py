@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable
 
 from .sensor import SensorReading
@@ -21,11 +24,29 @@ def list_serial_ports() -> list[str]:
 
 
 def resolve_serial_port(port: str | None = None) -> str:
-    """Usa a porta informada ou seleciona a única porta serial disponível."""
+    """Usa a porta informada ou detecta uma porta serial disponível."""
     if port:
         return port
 
     ports = list_serial_ports()
+    if sys.platform == "linux":
+        usb_ports = [
+            device
+            for device in ports
+            if Path(device).name.startswith(("ttyACM", "ttyUSB"))
+        ]
+        if len(usb_ports) == 1:
+            return usb_ports[0]
+        if len(usb_ports) > 1:
+            available = ", ".join(usb_ports)
+            raise RuntimeError(
+                f"Mais de uma porta USB serial encontrada ({available}); informe qual porta usar."
+            )
+
+        raspberry_uart = "/dev/serial0"
+        if os.path.exists(raspberry_uart):
+            return raspberry_uart
+
     if not ports:
         raise RuntimeError("Nenhuma porta serial encontrada. Conecte o dispositivo USB e tente novamente.")
     if len(ports) > 1:
