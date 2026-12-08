@@ -12,53 +12,66 @@ Projeto base para monitoramento ambiental com Raspberry Pi, incluindo leitura de
 ## Requisitos
 
 - Python 3.10+
-- Raspberry Pi (opcional para sensores reais)
-- Ambiente virtual recomendado
+- Raspberry Pi 3 com Raspberry Pi OS
+- Conexão USB serial com o STM32
+- Ambiente virtual Python
 
-## Instalação
+## Instalação no Raspberry Pi
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate  # Linux/macOS
-.venv\Scripts\activate     # Windows
-pip install -r requirements.txt
-pip install -e .
-pip install pytest
+sudo apt update
+sudo apt install -y python3 python3-venv python3-pip
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python -m pip install -e .
 ```
 
-## Execução
+Se o usuário não tiver acesso à porta serial, adicione-o ao grupo `dialout` e entre novamente na sessão:
+
+```bash
+sudo usermod -aG dialout "$USER"
+```
+
+Para executar os testes, instale `pytest` no ambiente virtual:
+
+```bash
+python -m pip install pytest
+python -m pytest -q
+```
+
+## Coleta serial
 
 ```bash
 python -m estacao_raspberry.main
-pytest -q
+```
+
+O coletor detecta automaticamente uma porta USB serial (`/dev/ttyACM*` ou `/dev/ttyUSB*`) e usa 115200 baud. Se não houver uma porta USB, tenta `/dev/serial0`. Com várias portas, informe explicitamente a escolhida:
+
+```bash
+python -c 'from estacao_raspberry.main import main; main(port="/dev/ttyACM0")'
 ```
 
 ## Dashboard online-first
 
 O dashboard pode funcionar em nuvem sem depender de hardware local. Ao configurar as variáveis de ambiente do Supabase, a aplicação carrega os dados da tabela `measurements` automaticamente. Caso as variáveis não existam, o sistema usa o CSV local como fallback.
 
-```bash
-cp .env.example .env
-```
-
-Exemplo:
+Opcionalmente, crie `.env` na raiz do projeto para configurar a sincronização:
 
 ```bash
 SUPABASE_URL=https://seu-projeto.supabase.co
-SUPABASE_PUBLISHABLE_KEY=sua_chave_publica
-DEVICE_ID=raspberry-pi
+SUPABASE_SECRET_KEY=sua_chave_secreta
+DEVICE_ID=estacao-rpi
 ```
 
-Para publicar no Streamlit Community Cloud, envie primeiro as alterações para o GitHub e configure `SUPABASE_URL` e `SUPABASE_PUBLISHABLE_KEY` em **App settings > Secrets**. A chave pública (ou `SUPABASE_ANON_KEY`) é usada apenas para leitura pelo dashboard; não coloque `SUPABASE_SECRET_KEY` nem `SUPABASE_SERVICE_ROLE_KEY` nos Secrets do dashboard.
+No Raspberry Pi, `SUPABASE_SECRET_KEY` (ou `SUPABASE_SERVICE_ROLE_KEY`) é usada pelo coletor para inserir medições; mantenha o `.env` privado e nunca o envie ao GitHub. Para publicar no Streamlit Community Cloud, configure apenas `SUPABASE_URL` e `SUPABASE_PUBLISHABLE_KEY` (ou `SUPABASE_ANON_KEY`) nos Secrets; não coloque a chave secreta ali.
 
-A aplicação espera uma tabela `public.measurements` com `sync_id` único para que o retry não duplique leituras. Para criar a tabela e permitir que o dashboard consulte as medições, execute o arquivo [`supabase_measurements.sql`](supabase_measurements.sql) no SQL Editor do Supabase. Se já houver uma tabela antiga, preserve os dados e aplique somente as alterações necessárias:
+A aplicação espera uma tabela `public.measurements` com `sync_id` único para que o retry não duplique leituras. Cada leitura fica em uma linha, e `device_id` identifica a estação (`est_01` a `est_06`); assim, as seis estações compartilham a mesma tabela. Para criar a tabela e permitir que o dashboard consulte as medições, execute o arquivo [`supabase_measurements.sql`](supabase_measurements.sql) no SQL Editor do Supabase. Para limpar os registros existentes e remover a coluna de radiação solar, execute uma única vez [`supabase_clear_and_remove_solar_radiation.sql`](supabase_clear_and_remove_solar_radiation.sql). Esse script apaga todas as medições da tabela.
 
 ```sql
 ALTER TABLE public.measurements
 ADD COLUMN IF NOT EXISTS rain_accumulated double precision;
-
-ALTER TABLE public.measurements
-ADD COLUMN IF NOT EXISTS solar_radiation double precision;
 
 ALTER TABLE public.measurements
 ADD COLUMN IF NOT EXISTS sync_id uuid;
@@ -70,16 +83,16 @@ ALTER TABLE public.measurements
 ALTER COLUMN pressure DROP NOT NULL;
 ```
 
-O protocolo serial espera `TEMP`, `HUM` e `RAIN`, por exemplo: `<TEMP=23.4;HUM=58.1;RAIN=12.5>`. A radiação solar é opcional e pode ser enviada como `RAD`, em W/m²: `<TEMP=23.4;HUM=58.1;RAIN=12.5;RAD=450>`. Para registros STM32, o último campo numérico opcional de `DADOS` é a radiação, por exemplo `DADOS:est_01;05/10/2026;16:15:57;23.66;77.06;0.4;450`. Execute a migração SQL antes de sincronizar registros com o campo novo. CSVs antigos são migrados preservando as leituras; os valores históricos de pressão ficam sem valor de chuva ou radiação.
+O protocolo serial espera `TEMP`, `HUM` e `RAIN`, por exemplo: `<TEMP=23.4;HUM=58.1;RAIN=12.5>`. Para registros STM32, use `DADOS:<estação>;<data>;<hora>;<temperatura>;<umidade>;<chuva>`, por exemplo `DADOS:est_01;05/10/2026;16:15:57;23.66;77.06;0.4`. Cada leitura válida é associada à estação pelo `device_id`.
 
 Ao executar `python -m estacao_raspberry.main`, cada leitura é gravada localmente antes da sincronização. O CSV mantém um ID estável e o estado `pending`/`synced`; o Raspberry tenta cada pendência até três vezes com espera exponencial. Falhas mantêm a leitura pendente para a próxima execução. A coluna `sync_id` com índice único no Supabase torna seguro repetir uma requisição cuja resposta tenha se perdido.
 
-O coletor permanece escutando a porta serial até ser interrompido com `Ctrl+C`. No Raspberry Pi/Linux, uma única porta USB serial (`/dev/ttyACM0` ou `/dev/ttyUSB0`) é priorizada automaticamente; se não houver uma, o alias UART `/dev/serial0` é usado quando disponível. Se houver várias portas USB seriais, informe a desejada ao chamar `main(port="/dev/ttyACM0")`. Em outros sistemas, uma única porta serial é detectada automaticamente; com várias portas, informe a desejada. O usuário do Raspberry Pi precisa ter permissão de acesso à porta (normalmente pelo grupo `dialout`). O padrão é 115200 baud. São aceitos quadros legados como `<TEMP=23.4;HUM=58.1;RAIN=12.5>` e registros STM32 no formato `DADOS:est_01;05/10/2026;16:15:57;23.66;77.06;0.4` (dispositivo, data, hora, temperatura, umidade e chuva). Cada leitura válida é acrescentada em `data/measurements.csv`, preservando o identificador e o timestamp do dispositivo quando informados.
+O coletor permanece escutando a porta serial até ser interrompido com `Ctrl+C`. No Raspberry Pi/Linux, uma única porta USB serial (`/dev/ttyACM0` ou `/dev/ttyUSB0`) é priorizada automaticamente; se não houver uma, o alias UART `/dev/serial0` é usado quando disponível. O usuário do Raspberry Pi precisa ter permissão de acesso à porta (normalmente pelo grupo `dialout`). O padrão é 115200 baud. São aceitos quadros legados como `<TEMP=23.4;HUM=58.1;RAIN=12.5>` e mensagens STM32 com identificadores como `est_01` até `est_06`; os dois campos analógicos finais são ignorados. Para consultar as seis estações, configure também `NUM_ESCRAVOS` como `6` no firmware do mestre STM32. Cada leitura válida é acrescentada em `data/measurements.csv`, preservando o identificador e o timestamp do dispositivo quando informados.
 
 Depois:
 
 ```bash
-.\.venv\Scripts\streamlit.exe run dashboard.py
+.venv/bin/streamlit run dashboard.py
 ```
 
 ## Próximos passos

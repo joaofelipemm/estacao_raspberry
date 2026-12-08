@@ -41,7 +41,7 @@ def test_measurement_store_migrates_legacy_pressure_csv_without_relabeling_it(tm
 
     records = store.read_all()
     assert records[0]["rain_accumulated"] is None
-    assert records[0]["solar_radiation"] is None
+    assert "solar_radiation" not in records[0]
     assert records[1]["rain_accumulated"] == 2.5
 
 
@@ -62,4 +62,24 @@ def test_measurement_store_preserves_device_id_and_device_timestamp(tmp_path) ->
     saved = MeasurementStore(file_path).read_all()[0]
     assert saved["timestamp"] == "2026-10-05T16:15:57+00:00"
     assert saved["device_id"] == "est_01"
-    assert saved["solar_radiation"] == 456.7
+    assert "solar_radiation" not in saved
+    assert "solar_radiation" not in file_path.read_text(encoding="utf-8").splitlines()[0]
+
+
+def test_measurement_store_keeps_six_station_ids_separate(tmp_path) -> None:
+    file_path = tmp_path / "measurements.csv"
+    store = MeasurementStore(file_path)
+    station_ids = [f"est_{number:02d}" for number in range(1, 7)]
+
+    for station_id in station_ids:
+        store.save(
+            SensorReading(
+                temperature=23.0,
+                humidity=60.0,
+                rain_accumulated=0.1,
+                device_id=station_id,
+            )
+        )
+
+    records = store.read_all()
+    assert [record["device_id"] for record in records] == station_ids

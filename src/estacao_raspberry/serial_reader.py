@@ -77,6 +77,7 @@ def parse_serial_payload(
     - <TEMP=23.4;HUM=58.1;RAIN=12.5;RAD=450;CRC=abc123>
     - TEMP=23.4;HUM=58.1;RAIN=12.5;RAD=450
     - DADOS:...;23.4;58.1;12.5;450 (radiação em W/m² opcional)
+    - est_01;05/10/2026;16:15:57;23.4;58.1;12.5;an0;an1
     """
     if not isinstance(payload, str):
         raise ValueError("Formato inválido: payload deve ser uma string.")
@@ -87,12 +88,18 @@ def parse_serial_payload(
     if not message:
         raise ValueError("Formato inválido: mensagem serial vazia.")
 
-    if message.upper().startswith("DADOS:"):
-        fields = [field.strip() for field in message.split(":", 1)[1].split(";")]
-        if len(fields) not in {6, 7} or not fields[0]:
+    is_dados_record = message.upper().startswith("DADOS:")
+    is_station_record = message.lower().startswith("est_")
+    if is_dados_record or is_station_record:
+        data = message.split(":", 1)[1] if is_dados_record else message
+        fields = [field.strip() for field in data.split(";")]
+        valid_field_counts = {6, 7} if is_dados_record else {6, 8}
+        if len(fields) not in valid_field_counts or not fields[0]:
             raise ValueError(
-                "Formato inválido: DADOS deve conter dispositivo, data, hora, temperatura, umidade, chuva e, opcionalmente, radiação solar."
+                "Formato inválido: o registro deve conter dispositivo, data, hora, temperatura, umidade, chuva e, opcionalmente, radiação solar."
             )
+        if is_station_record:
+            fields = fields[:6]
         try:
             measured_at = datetime.strptime(
                 f"{fields[1]} {fields[2]}", "%d/%m/%Y %H:%M:%S"
@@ -165,6 +172,7 @@ class SerialReader:
         self.protocol = protocol or SerialProtocol()
         self.serial_factory = serial_factory or self._default_serial_factory
         self._serial: Any | None = None
+        self.devices_seen: list[str] = []
 
     @staticmethod
     def _default_serial_factory(*args: Any, **kwargs: Any) -> Any:
@@ -199,16 +207,35 @@ class SerialReader:
                     continue
                 if not payload.upper().startswith("DADOS:"):
                     payload = f"DADOS:{payload}"
+            if (
+                payload.lower().startswith("est_")
+                and payload.split(";")[-1].strip().upper() == "FALHA"
+            ):
+                continue
             if not (
                 payload.upper().startswith("DADOS:")
+                or payload.lower().startswith("est_")
                 or payload.startswith(self.protocol.start_marker)
                 or "TEMP=" in payload.upper()
             ):
                 continue
             try:
-                return parse_serial_payload(payload, protocol=self.protocol)
+                reading = parse_serial_payload(payload, protocol=self.protocol)
             except ValueError as exc:
                 print(f"Aviso: mensagem serial inválida descartada: {exc}")
+                continue
+
+            if reading.device_id:
+                if reading.device_id not in self.devices_seen:
+                    self.devices_seen.append(reading.device_id)
+                    print(f"Novo dispositivo serial identificado: {reading.device_id}")
+                    print(
+                        "Dispositivos identificados até agora: "
+                        f"{', '.join(self.devices_seen)}"
+                    )
+                else:
+                    print(f"Leitura serial recebida do dispositivo: {reading.device_id}")
+            return reading
 
     def close(self) -> None:
         if self._serial is not None:

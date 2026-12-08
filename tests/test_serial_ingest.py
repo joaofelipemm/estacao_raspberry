@@ -48,6 +48,18 @@ def test_parse_serial_payload_accepts_stm32_dados_record() -> None:
     assert reading.solar_radiation is None
 
 
+def test_parse_serial_payload_accepts_raw_station_record() -> None:
+    reading = parse_serial_payload(
+        "est_01;05/10/2026;16:15:57;23.66;77.06;0.4;3030;1"
+    )
+
+    assert reading.device_id == "est_01"
+    assert reading.temperature == 23.66
+    assert reading.humidity == 77.06
+    assert reading.rain_accumulated == 0.4
+    assert reading.solar_radiation is None
+
+
 def test_parse_serial_payload_accepts_optional_solar_radiation() -> None:
     reading = parse_serial_payload(
         "DADOS:est_01;05/10/2026;16:15:57;23.66;77.06;0.4;456.7"
@@ -154,6 +166,26 @@ def test_serial_reader_parses_measurement_from_rx_data_frame() -> None:
     assert reading.temperature == 22.92
     assert reading.humidity == 64.12
     assert reading.rain_accumulated == 0.0
+    reader.close()
+
+
+def test_serial_reader_accepts_raw_station_line_and_ignores_failure(capsys) -> None:
+    fake_port = FakeSerialPort(
+        [
+            "est_02;FALHA\n",
+            "est_01;05/10/2026;16:15:57;23.66;77.06;0.4;3030;1\n",
+        ]
+    )
+    reader = SerialReader(
+        port="COM13",
+        serial_factory=lambda *args, **kwargs: fake_port,
+    )
+
+    reading = reader.read_measurement()
+
+    assert reading.device_id == "est_01"
+    assert reading.temperature == 23.66
+    assert "mensagem serial inválida" not in capsys.readouterr().out
     reader.close()
 
 

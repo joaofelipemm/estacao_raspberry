@@ -26,7 +26,6 @@ MEASUREMENT_COLUMNS = [
     "temperature",
     "humidity",
     "rain_accumulated",
-    "solar_radiation",
     "device_id",
     "source",
 ]
@@ -56,17 +55,6 @@ def _get_streamlit_secret(name: str) -> str | None:
     return str(value) if value else None
 
 
-def _is_missing_solar_radiation_column(error: requests.HTTPError) -> bool:
-    """Identifica um Supabase que ainda não recebeu a migração de radiação."""
-    response = error.response
-    if response is None or response.status_code != 400:
-        return False
-    message = response.text.lower()
-    return "solar_radiation" in message and (
-        "does not exist" in message or "schema cache" in message
-    )
-
-
 def fetch_supabase_measurements(after_id: int | None = None) -> pd.DataFrame:
     """Busca leituras do Supabase em páginas, opcionalmente após um ID."""
     url, key = get_supabase_settings()
@@ -83,8 +71,7 @@ def fetch_supabase_measurements(after_id: int | None = None) -> pd.DataFrame:
         payload = []
         offset = 0
         select_columns = (
-            "id,measured_at,temperature,humidity,rain_accumulated,"
-            "solar_radiation,device_id,source"
+            "id,measured_at,temperature,humidity,rain_accumulated,device_id,source"
         )
         while True:
             params = {
@@ -95,24 +82,10 @@ def fetch_supabase_measurements(after_id: int | None = None) -> pd.DataFrame:
             }
             if after_id is not None:
                 params["id"] = f"gt.{after_id}"
-            try:
-                response = requests.get(
-                    endpoint, headers=headers, params=params, timeout=30
-                )
-                response.raise_for_status()
-            except requests.HTTPError as exc:
-                if (
-                    "solar_radiation" not in select_columns
-                    or not _is_missing_solar_radiation_column(exc)
-                ):
-                    raise
-                select_columns = (
-                    "id,measured_at,temperature,humidity,rain_accumulated,"
-                    "device_id,source"
-                )
-                payload = []
-                offset = 0
-                continue
+            response = requests.get(
+                endpoint, headers=headers, params=params, timeout=30
+            )
+            response.raise_for_status()
             page = response.json()
             if not isinstance(page, list):
                 raise ValueError("A resposta da API do Supabase não é uma lista de medições.")
@@ -149,11 +122,6 @@ def fetch_supabase_measurements(after_id: int | None = None) -> pd.DataFrame:
                     if row.get("rain_accumulated") is not None
                     else None
                 ),
-                "solar_radiation": (
-                    float(row["solar_radiation"])
-                    if row.get("solar_radiation") is not None
-                    else None
-                ),
                 "device_id": row.get("device_id"),
                 "source": row.get("source"),
             }
@@ -184,7 +152,6 @@ def load_measurements(csv_path: str | Path = DEFAULT_CSV_PATH) -> pd.DataFrame:
                 "temperature",
                 "humidity",
                 "rain_accumulated",
-                "solar_radiation",
             ]
         )
 
@@ -192,13 +159,12 @@ def load_measurements(csv_path: str | Path = DEFAULT_CSV_PATH) -> pd.DataFrame:
     if dataframe.empty:
         return dataframe
 
+    dataframe = dataframe.drop(columns=["solar_radiation"], errors="ignore")
     dataframe["timestamp"] = pd.to_datetime(
         dataframe["timestamp"], errors="coerce", utc=True, format="mixed"
     )
     if "rain_accumulated" not in dataframe.columns:
         dataframe["rain_accumulated"] = pd.NA
-    if "solar_radiation" not in dataframe.columns:
-        dataframe["solar_radiation"] = pd.NA
     dataframe = (
         dataframe.dropna(subset=["timestamp"])
         .sort_values("timestamp", kind="stable")
@@ -588,30 +554,6 @@ def render_dashboard(measurements: pd.DataFrame) -> None:
         render_sensor_line_chart(humidity_data, "Umidade (%)")
     else:
         st.info("Não há datas válidas disponíveis para o gráfico de umidade.")
-
-    st.subheader("Radiação solar")
-    radiation_dates = get_available_measurement_dates(
-        measurements, value_column="solar_radiation"
-    )
-    if radiation_dates:
-        selected_radiation_date = st.selectbox(
-            "Data das medições de radiação solar",
-            radiation_dates,
-            format_func=lambda date: pd.Timestamp(date).strftime("%d/%m/%Y"),
-            key="solar_radiation_chart_date",
-        )
-        radiation_data = prepare_sensor_chart_data(
-            measurements,
-            selected_radiation_date,
-            "solar_radiation",
-            "Radiação solar (W/m²)",
-        )
-        render_sensor_line_chart(radiation_data, "Radiação solar (W/m²)")
-    else:
-        st.info(
-            "Ainda não há medições de radiação solar. Configure o STM32 para enviar "
-            "o campo RAD em W/m² e aplique a migração do Supabase."
-        )
 
     month_label, rainfall_data = prepare_monthly_rainfall(measurements)
     st.subheader(f"Chuva diária — {month_label}" if month_label else "Chuva diária")
