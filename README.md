@@ -53,13 +53,48 @@ O coletor detecta automaticamente uma porta USB serial (`/dev/ttyACM*` ou `/dev/
 python -c 'from estacao_raspberry.main import main; main(port="/dev/ttyACM0")'
 ```
 
+### Iniciar automaticamente no Raspberry Pi
+
+Para manter a coleta em background e iniciar o serviço no boot, crie `/etc/systemd/system/estacao-raspberry.service`. Substitua `USUARIO` pelo resultado de `id -un` e ajuste `/home/USUARIO` conforme `echo "$HOME"`:
+
+```ini
+[Unit]
+Description=Coleta serial da Estacao Raspberry
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=USUARIO
+SupplementaryGroups=dialout
+WorkingDirectory=/home/USUARIO/estacao_raspberry
+EnvironmentFile=-/home/USUARIO/estacao_raspberry/.env
+ExecStart=/home/USUARIO/estacao_raspberry/.venv/bin/python -u -m estacao_raspberry.main
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Ative o serviço e acompanhe os logs:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now estacao-raspberry
+sudo systemctl status estacao-raspberry
+sudo journalctl -u estacao-raspberry -f
+```
+
+Use `sudo systemctl restart estacao-raspberry` após alterar `.env`; pare o serviço com `sudo systemctl stop estacao-raspberry`. O usuário configurado precisa pertencer ao grupo `dialout`.
+
 ## Dashboard online-first
 
 O dashboard pode funcionar em nuvem sem depender de hardware local. Ao configurar as variáveis de ambiente do Supabase, a aplicação carrega os dados da tabela `measurements` automaticamente. Caso as variáveis não existam, o sistema usa o CSV local como fallback.
 
 Opcionalmente, crie `.env` na raiz do projeto para configurar a sincronização:
 
-```bash
+```env
 SUPABASE_URL=https://seu-projeto.supabase.co
 SUPABASE_SECRET_KEY=sua_chave_secreta
 DEVICE_ID=estacao-rpi
@@ -83,11 +118,11 @@ ALTER TABLE public.measurements
 ALTER COLUMN pressure DROP NOT NULL;
 ```
 
-O protocolo serial espera `TEMP`, `HUM` e `RAIN`, por exemplo: `<TEMP=23.4;HUM=58.1;RAIN=12.5>`. Para registros STM32, use `DADOS:<estação>;<data>;<hora>;<temperatura>;<umidade>;<chuva>`, por exemplo `DADOS:est_01;05/10/2026;16:15:57;23.66;77.06;0.4`. Cada leitura válida é associada à estação pelo `device_id`.
+O protocolo serial legado aceita `TEMP`, `HUM` e `RAIN`, por exemplo: `<TEMP=23.4;HUM=58.1;RAIN=12.5>`. O leitor também aceita os registros STM32 `est_01;data;hora;temperatura;umidade;chuva;an0;an1` (ou `DADOS:` seguido dos campos). Os dois últimos campos analógicos são ignorados. Cada leitura válida é associada à estação pelo `device_id`.
 
 Ao executar `python -m estacao_raspberry.main`, cada leitura é gravada localmente antes da sincronização. O CSV mantém um ID estável e o estado `pending`/`synced`; o Raspberry tenta cada pendência até três vezes com espera exponencial. Falhas mantêm a leitura pendente para a próxima execução. A coluna `sync_id` com índice único no Supabase torna seguro repetir uma requisição cuja resposta tenha se perdido.
 
-O coletor permanece escutando a porta serial até ser interrompido com `Ctrl+C`. No Raspberry Pi/Linux, uma única porta USB serial (`/dev/ttyACM0` ou `/dev/ttyUSB0`) é priorizada automaticamente; se não houver uma, o alias UART `/dev/serial0` é usado quando disponível. O usuário do Raspberry Pi precisa ter permissão de acesso à porta (normalmente pelo grupo `dialout`). O padrão é 115200 baud. São aceitos quadros legados como `<TEMP=23.4;HUM=58.1;RAIN=12.5>` e mensagens STM32 com identificadores como `est_01` até `est_06`; os dois campos analógicos finais são ignorados. Para consultar as seis estações, configure também `NUM_ESCRAVOS` como `6` no firmware do mestre STM32. Cada leitura válida é acrescentada em `data/measurements.csv`, preservando o identificador e o timestamp do dispositivo quando informados.
+O coletor permanece escutando a porta serial até ser interrompido com `Ctrl+C` ou parado como serviço. No Raspberry Pi/Linux, uma única porta USB serial (`/dev/ttyACM0` ou `/dev/ttyUSB0`) é priorizada automaticamente; se não houver uma, o alias UART `/dev/serial0` é usado quando disponível. O usuário do Raspberry Pi precisa ter permissão de acesso à porta (normalmente pelo grupo `dialout`). O padrão é 115200 baud. São aceitos quadros legados e mensagens STM32 com identificadores como `est_01` até `est_06`; os dois campos analógicos finais são ignorados. Para consultar as seis estações, configure também `NUM_ESCRAVOS` como `6` no firmware do mestre STM32. Cada leitura válida é acrescentada em `data/measurements.csv`, preservando o identificador e o timestamp do dispositivo quando informados.
 
 Depois:
 
@@ -100,7 +135,7 @@ Depois:
 1. Adicionar leitura de sensores reais (DHT22, BMP280, etc.)
 2. Gravar dados em arquivo JSON/CSV
 3. Criar API ou painel web para visualizar informações
-4. Automatizar coleta com cron/systemd
+4. Melhorar observabilidade e política de retenção dos logs
 5. Melhorar a visualização do dashboard em Streamlit
 
 ## Observação

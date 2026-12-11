@@ -16,9 +16,9 @@ A solução será organizada em camadas com foco em robustez, aquisição serial
 
 2. Aquisição e protocolo serial
    - O coletor escuta continuamente a porta serial do STM32; o intervalo de transmissão é definido pelo dispositivo.
-   - O protocolo observado envia dispositivo, data, hora, temperatura, umidade e chuva acumulada; o Raspberry normaliza os campos.
+   - O protocolo observado envia dispositivo, data, hora, temperatura, umidade, chuva acumulada e dois campos analógicos finais; o Raspberry armazena os campos ambientais e ignora os analógicos.
    - Mensagens inválidas/status são ignoradas; a validação de checksum depende da especificação final do firmware.
-   - O fluxo foi testado no notebook Windows pela COM11 a 115200 baud; falta validar operação no Raspberry Pi.
+   - O fluxo foi testado no Raspberry Pi 3 com Debian 13 pela `/dev/ttyACM0` a 115200 baud.
 
 3. Persistência local
    - Armazenamento em arquivo CSV/JSON para tolerância a falhas de rede.
@@ -42,13 +42,17 @@ A solução será organizada em camadas com foco em robustez, aquisição serial
 
 ## Status geral
 
-- Sprint atual: retomar e validar a atualização das medições no dashboard publicado
-- Prioridade atual: confirmar coleta e sincronização de dados recentes (P1); validar acesso público e operação no Raspberry Pi.
+- Sprint atual: manter a coleta do Raspberry Pi e concluir a configuração de sincronização Supabase nesse equipamento.
+- Prioridade atual: verificar credenciais e envio Supabase a partir do Raspberry Pi (P1); confirmar consulta no dashboard.
 - Fluxo validado no notebook: STM32 -> USB/serial (COM11, 115200 baud) -> CSV local -> Supabase -> dashboard Streamlit local.
+- Fluxo serial e armazenamento local também foram confirmados no Raspberry Pi 3/Debian 13 em `/dev/ttyACM0`; o serviço `systemd` foi habilitado e seu início após reboot foi confirmado pelo usuário.
+- O formato STM32 observado é `est_XX;data;hora;temperatura;umidade;chuva;an0;an1`; o parser ignora os dois campos analógicos finais. O mestre consultava quatro estações no código compartilhado; a alteração para seis (`NUM_ESCRAVOS 6`) ainda depende do firmware STM32, que não está neste repositório.
+- A configuração de credenciais Supabase no Raspberry Pi e a confirmação de uma leitura nova enviada desse Pi ainda não foram verificadas.
+- O coletor e o dashboard não armazenam/exibem mais radiação solar; a migração de limpeza do Supabase foi preparada em `supabase_clear_and_remove_solar_radiation.sql`, mas precisa ser executada manualmente no SQL Editor se a tabela remota ainda tiver os dados/coluna antigos.
 - O dashboard está publicado no Community Cloud com Python 3.12. A versão atual consulta o histórico completo do Supabase em páginas e foi validada com 15.317 medições.
 - Os Secrets estão configurados e o usuário confirmou que apontam para o projeto esperado. O commit `4912257` também adicionou mensagens de diagnóstico seguras para falhas HTTP/rede; não houve erro de consulta durante a validação após o deploy.
 - A conexão entre Cloud e Supabase está validada; falta confirmar a chegada contínua de novas medições. A chuva diária agora calcula diferenças separadamente por origem/dispositivo e agrupa os registros no horário de Brasília.
-- Commits enviados para `main`: `0c8e575` (integração serial/CSV/Supabase/dashboard), `e3811f9` (preparação de Secrets e dependências do Streamlit Cloud), `32a093f` (progresso anterior) e `4912257` (diagnóstico da consulta remota).
+- Commits locais mais recentes: `34aa7c4` (`Prepare Raspberry Pi multi-station collection`) contém o suporte ao formato `est_` com campos analógicos finais ignorados e a remoção da radiação do schema local; confirme o push para `main` antes de atualizar outro clone.
 
 ---
 
@@ -82,12 +86,14 @@ Permitir que a estação receba, valide e normalize mensagens do STM32 pela port
 ### Tarefas sugeridas da Issue 1
 
 - [x] Implementar leitura serial em Python, detecção automática quando há uma única porta e padrão de 115200 baud.
-- [x] Interpretar o registro real observado (`DADOS:<device_id>;<data>;<hora>;<temperatura>;<umidade>;<chuva>`) e manter suporte ao protocolo legado.
+- [x] Interpretar os registros STM32 `est_XX;<data>;<hora>;<temperatura>;<umidade>;<chuva>;<an0>;<an1>` (e prefixo `DADOS:`), ignorando os dois últimos campos analógicos, e manter suporte ao protocolo legado.
 - [x] Ignorar mensagens de status e descartar quadros inválidos sem parar o coletor.
 - [x] Testar comunicação real no notebook pela COM11 e capturar medições.
 - [x] Criar testes automatizados de parser e leitor.
 - [ ] Completar validação de checksum/integridade conforme o protocolo final do firmware.
-- [ ] Validar a operação no Raspberry Pi, incluindo recuperação após desconexão ou ausência de dados.
+- [x] Instalar e validar a coleta serial/CSV no Raspberry Pi 3 com Debian 13 pela `/dev/ttyACM0`, a 115200 baud.
+- [ ] Validar recuperação da coleta após desconexão USB ou ausência de dados.
+- [ ] Alterar o firmware mestre para `NUM_ESCRAVOS 6` e validar seis escravos; o firmware não faz parte deste repositório.
 
 ### Observação de arquitetura da Issue 1
 
@@ -127,6 +133,7 @@ Salvar leituras em arquivo local de forma confiável, com timestamp e sem perda 
 - [x] Criar diretório/arquivo automaticamente e migrar CSVs antigos preservando dados.
 - [x] Salvar localmente antes da sincronização e manter pendências em falhas.
 - [x] Criar testes de persistência, migração e leitura do CSV.
+- [x] Confirmar no Raspberry Pi que as leituras recebidas são gravadas no CSV local.
 - [ ] Definir política de retenção e rotação do arquivo local.
 
 ---
@@ -201,7 +208,7 @@ Centralizar os dados para histórico, análise e visualização remota.
 - [x] Implementar cliente REST, sincronização após persistência local, retry com backoff e retomada de pendências.
 - [x] Validar envio real e confirmar as medições pela API; CSV atualizado para `synced`.
 - [x] Preservar o identificador do dispositivo e o horário enviados pelo STM32.
-- [ ] Confirmar coleta contínua e sincronização de uma nova leitura até o Supabase.
+- [ ] Configurar credenciais no `.env` do Raspberry Pi e confirmar a sincronização de uma nova leitura desse equipamento ao Supabase.
 - [ ] Avaliar worker periódico independente e processamento em lote se o volume justificar.
 
 ### Estrutura sugerida da tabela
@@ -277,6 +284,8 @@ Disponibilizar indicadores e gráficos de monitoramento para o usuário.
 - [x] Aplicar a coluna `solar_radiation` no Supabase.
 - [x] Importar `Qg_AVG` do CSV para `solar_radiation` nas 15.271 medições existentes de 01/09/2026 a 24/10/2026; preencher 15.043 valores nulos, preservar 228 valores já correspondentes e confirmar zero duplicatas ou divergências.
 - [x] Confirmar no dashboard o seletor de datas e o gráfico de radiação solar com os valores importados.
+- [x] Remover a coluna de radiação solar do armazenamento local, payload Supabase e dashboard, conforme decisão de dezembro/2026.
+- [ ] Executar no SQL Editor do Supabase `supabase_clear_and_remove_solar_radiation.sql` para limpar os registros remotos e remover a coluna antiga, caso ainda exista.
 - [ ] Atualizar o firmware STM32 para transmitir `RAD` e validar a sincronização de novas leituras de radiação.
 - [ ] Confirmar que uma nova medição é coletada e sincronizada continuamente.
 - [ ] Confirmar acesso ao dashboard como visitante sem autenticação.
@@ -292,7 +301,7 @@ P2
 
 ### Status da Issue 6
 
-Planejada
+Parcialmente concluída
 
 ### Descrição da Issue 6
 
@@ -311,10 +320,11 @@ Garantir execução estável e observabilidade do sistema.
 
 ### Tarefas sugeridas da Issue 6
 
-- Criar script de serviço para Linux.
-- Definir comportamento em caso de falha de sensor ou rede.
-- Integrar logs de coleta e sincronização.
-- Documentar rotina de reinicialização e monitoramento.
+- [x] Configurar `systemd` no Raspberry Pi para iniciar a coleta no boot e reiniciar o processo.
+- [x] Confirmar inicialização automática após reboot e documentar comandos de status/logs com `journalctl`.
+- [x] Registrar saída de coleta e sincronização no journal do serviço.
+- [ ] Avaliar recuperação sem loop em caso de falha persistente da porta serial.
+- [ ] Adicionar logs estruturados e procedimento de manutenção/rotação.
 
 ---
 
@@ -345,7 +355,7 @@ Aumentar confiabilidade e preparar o código para evoluir com segurança.
 ### Tarefas sugeridas da Issue 7
 
 - [x] Adicionar testes de parser, armazenamento, falhas/retries do Supabase e configuração do dashboard.
-- [x] Executar a suíte completa; 31 testes passaram antes do último push.
+- [x] Executar a suíte completa; 58 testes passaram na última validação.
 - [ ] Configurar lint com `ruff` ou equivalente.
 - [ ] Executar testes automaticamente em CI.
 - [ ] Medir cobertura e definir uma meta.
@@ -383,18 +393,19 @@ Preparar a solução para uso em produção com escalabilidade e robustez.
 - [x] Restringir o dashboard às chaves públicas do Supabase e documentar que chaves `SECRET`/`SERVICE_ROLE` não devem ser usadas nele.
 - [x] Implementar retry com backoff exponencial para sincronização.
 - [ ] Separar formalmente ambientes de desenvolvimento, teste e produção.
-- [ ] Definir retenção/backup local e documentação de operação/manutenção do Raspberry Pi.
+- [x] Documentar instalação, permissões `dialout`, execução e operação do serviço `systemd` no Raspberry Pi.
+- [ ] Definir retenção e backup do CSV local.
 
 ---
 
 ## Priorização final
 
-1. Issues 4 e 5 - confirmar a chegada de leituras recentes ao dashboard (P1)
-2. Issue 1 - validar operação no Raspberry Pi e fechar validação do protocolo (P1)
+1. Issue 4 - configurar credenciais e confirmar sincronização Supabase originada no Raspberry Pi (P1)
+2. Issue 1 - validar recuperação após desconexão serial e ampliar o mestre para seis estações (P1)
 3. Issue 2 - definir retenção e rotação do CSV (P1)
 4. Issue 7 - configurar lint e CI (P2)
-5. Issue 3 - concluir CLI com argparse e intervalo configurável (P2)
-6. Issue 6 - automação e logs estruturados no Raspberry Pi (P2)
+5. Issue 3 - concluir CLI com argparse, modo de leitura única e intervalo configurável (P2)
+6. Issue 6 - concluir recuperação de falha serial e logs estruturados (P2)
 7. Issue 8 - boas práticas de operação em produção (P3)
 
 ---
